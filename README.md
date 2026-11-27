@@ -19,7 +19,10 @@ Prérequis : Python 3.8+ et `pip install scikit-learn`.
 
 ## Interface graphique (le plus simple)
 
-**`5_interface.bat`** (ou `python interface.py`) ouvre une fenêtre avec trois onglets :
+**`5_interface.bat`** est le seul fichier à ouvrir. Il suffit d'avoir Python installé : au premier lancement, il installe
+scikit-learn s'il manque, puis l'interface propose d'entraîner le modèle s'il n'existe pas encore sur le poste. Le bouton
+« Réentraîner le modèle » sert ensuite après de nouvelles corrections. `1_installer.bat` et `2_entrainer.bat` restent
+utiles pour une planification ou en dépannage. La fenêtre a trois onglets :
 - **Nouveau rapport** : date de début et date de fin (aujourd'hui par défaut), à taper ou à choisir dans un calendrier,
   raccourcis (30 derniers jours, 3 ou 6 derniers mois), seuils, puis « Lancer le rapport ». Le journal s'affiche en
   direct et le rapport s'ouvre à la fin. L'interface utilise toujours le modèle entraîné.
@@ -55,16 +58,15 @@ Sorties dans `./rapports/` : `rapport_<début>_<fin>.html`, `.json` (données po
 
 ## Vérification manuelle et corrections
 
-Tout se fait **dans le rapport HTML**. Il n'y a besoin ni de Word ni d'Excel, et ça marche aussi pour quelqu'un qui reçoit seulement le
-rapport par email :
+Le plus simple est l'interface (onglet « Rapports et corrections », voir plus haut). On peut aussi corriger **dans le
+rapport HTML**, sans Word ni Excel :
 1. Cliquez sur **corriger** à côté d'un article mal classé et cochez la ou les bonnes matières, ou **Hors sujet / non retenu**.
    Les corrections restent mémorisées dans le navigateur : vous pouvez fermer le rapport et reprendre plus tard.
 2. Cliquez sur **Enregistrer mes corrections** en bas de la page et choisissez le dossier `corrections\` de la veille.
    Le fichier `corrections_<période>_<prénom>.csv` est remplacé à chaque nouvel enregistrement, donc il n'y a pas de doublon.
-   Si vous n'avez pas la veille sur votre PC, envoyez ce fichier à Julien, qui le dépose tel quel dans `corrections\`.
-3. Optionnel : **`4_envoyer_corrections.bat`** pousse le dossier `corrections\` sur le dépôt Git.
 
-Pour réentraîner avec toutes les corrections : `2_entrainer.bat`. Il lit automatiquement `corrections\*.csv`. Les corrections
+Pour réentraîner avec toutes les corrections : bouton « Réentraîner le modèle » de l'interface (ou `2_entrainer.bat`).
+Il lit automatiquement `corrections\*.csv`. Les corrections
 pèsent 5 fois plus que les articles étiquetés automatiquement : le modèle s'améliore mois après mois. Les notices
 téléchargées sont gardées dans `cache_notices.json` : les réentraînements suivants sont beaucoup plus rapides.
 
@@ -77,11 +79,10 @@ les corrections de tout le monde, elles, circulent par le dépôt.
 ```bash
 git clone <adresse-du-depot> veille_vet
 cd veille_vet
-1_installer.bat          # une fois (Python + scikit-learn)
-2_entrainer.bat          # une fois, puis après de nouvelles corrections
-3_lancer_veille.bat      # le rapport
+5_interface.bat          # installe ce qui manque, entraîne le modèle au 1er lancement, puis tout se fait dans l'interface
 ```
-Récupérer les corrections des autres : `git pull`, puis `2_entrainer.bat`.
+Partager ses corrections : commit et push du dossier `corrections\`. Récupérer celles des autres : `git pull`, puis
+réentraîner. Sans Git, les corrections restent simplement sur le poste et servent à son propre modèle.
 
 ## Planification mensuelle
 

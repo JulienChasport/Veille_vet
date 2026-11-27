@@ -662,8 +662,8 @@ def build_html(arts, d1, d2, datetype, errors, note=""):
         out.append("</ul></details>")
     out.append("<div id='bar' hidden><b id='compte'></b>"
                "<button type='button' id='enregistrer'>Enregistrer mes corrections</button><span id='etat'></span>"
-               "<span class='aide'>Enregistrez le fichier dans le dossier <b>corrections</b> de la veille "
-               "(ou envoyez-le a Julien). Vos corrections restent memorisees dans ce navigateur : vous pouvez "
+               "<span class='aide'>Enregistrez le fichier dans le dossier <b>corrections</b> de la veille. "
+               "Vos corrections restent memorisees dans ce navigateur : vous pouvez "
                "reprendre plus tard et reenregistrer, le fichier sera simplement remplace.</span></div>")
     out.append(script_corrections(arts, d1, d2))
     out.append("</body></html>")

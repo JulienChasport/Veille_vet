@@ -266,6 +266,7 @@ class Application(tk.Tk):
         self.construire_aide()
         self.protocol("WM_DELETE_WINDOW", self.quitter)
         self.rafraichir_liste()
+        self.after(300, self.proposer_entrainement_initial)
 
     # ------------------------------------------------------------------ #
     # Onglet 1 : nouveau rapport
@@ -323,6 +324,9 @@ class Application(tk.Tk):
         lancement.pack(fill="x", pady=(18, 6))
         self.bouton_lancer = ttk.Button(lancement, text="Lancer le rapport", style="Accent.TButton", command=self.lancer)
         self.bouton_lancer.pack(side="left")
+        self.bouton_entrainer = ttk.Button(lancement, text="Réentraîner le modèle", command=self.entrainer)
+        self.bouton_entrainer.pack(side="right")
+        Bulle(self.bouton_entrainer, "À faire après de nouvelles corrections (quelques minutes la 1re fois)")
         self.etat_lancement = ttk.Label(lancement, text="", style="Aide.TLabel")
         self.etat_lancement.pack(side="left", padx=12)
 
@@ -363,16 +367,49 @@ class Application(tk.Tk):
             return
         self.var_debut.set(str(d1))
         self.var_fin.set(str(d2))
+        if not vv.MODEL_PATH.exists():
+            if messagebox.askyesno("Modèle absent", "Le modèle n'a pas encore été entraîné sur ce poste : il faut "
+                                   "l'entraîner avant le premier rapport (quelques minutes).\n\nL'entraîner maintenant ?",
+                                   parent=self):
+                self.entrainer()
+            return
         cmd = [sys.executable, "-u", str(ICI / "veille_vet.py"), "--from", str(d1), "--to", str(d2),
                "--seuil", f"{seuil:.4f}", "--seuil-secondaire", f"{seuil2:.4f}"]
+        self.demarrer("rapport", cmd, f"Rapport du {d1} au {d2}…\n",
+                      "En cours (interrogation de PubMed, cela peut prendre une minute)…")
+
+    def entrainer(self):
+        if self.modifie:        # l'entrainement lit corrections\*.csv : les corrections non enregistrees seraient ignorees
+            rep = messagebox.askyesnocancel(
+                "Corrections non enregistrées",
+                "Des corrections ne sont pas encore enregistrées : l'entraînement ne les verra pas.\n\n"
+                "Les enregistrer avant d'entraîner ?", parent=self)
+            if rep is None or (rep and not self.enregistrer()):
+                return
+        self.onglets.select(0)
+        self.demarrer("entrainement", [sys.executable, "-u", str(ICI / "entrainer_modele.py")],
+                      "Entraînement du modèle (avec toutes les corrections du dossier corrections\\)…\n",
+                      "Entraînement en cours : quelques minutes la 1re fois, plus rapide ensuite grâce au cache…")
+
+    def demarrer(self, tache, cmd, entete, etat):
+        """Lance un script en arriere-plan ; sa sortie s'affiche dans le journal."""
+        self.tache = tache
         self.journal.configure(state="normal")
         self.journal.delete("1.0", "end")
         self.journal.configure(state="disabled")
-        self.ecrire_journal(f"Rapport du {d1} au {d2}…\n")
+        self.ecrire_journal(entete)
         self.bouton_lancer.configure(state="disabled")
-        self.etat_lancement.configure(text="En cours (interrogation de PubMed, cela peut prendre une minute)…")
+        self.bouton_entrainer.configure(state="disabled")
+        self.etat_lancement.configure(text=etat)
         threading.Thread(target=self.executer, args=(cmd,), daemon=True).start()
         self.after(150, self.suivre_execution)
+
+    def proposer_entrainement_initial(self):
+        if not vv.MODEL_PATH.exists() and messagebox.askyesno(
+                "Premier lancement", "Le modèle de classement n'existe pas encore sur ce poste.\n\n"
+                "L'entraîner maintenant ? Cela prend quelques minutes (téléchargement depuis PubMed) ; "
+                "le journal s'affiche pendant ce temps.", parent=self):
+            self.entrainer()
 
     def executer(self, cmd):
         env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
@@ -387,7 +424,7 @@ class Application(tk.Tk):
                     derniere = ligne.strip()
             self.file_journal.put(("fin", (proc.wait(), derniere)))
         except Exception as e:      # noqa: BLE001
-            self.file_journal.put(("fin", (-1, f"Impossible de lancer la veille : {e}")))
+            self.file_journal.put(("fin", (-1, f"Impossible de lancer le script : {e}")))
 
     def suivre_execution(self):
         try:
@@ -404,6 +441,21 @@ class Application(tk.Tk):
 
     def fin_execution(self, code, derniere):
         self.bouton_lancer.configure(state="normal")
+        self.bouton_entrainer.configure(state="normal")
+        if self.tache == "entrainement":
+            try:                                # meme journal que 2_entrainer.bat
+                (ICI / "dernier_entrainement.log").write_text(self.journal.get("1.0", "end"), encoding="utf-8")
+            except OSError:
+                pass
+            if code == 0 and vv.MODEL_PATH.exists():
+                self.etat_lancement.configure(text="Modèle entraîné : vous pouvez lancer un rapport.")
+                self.ecrire_journal("\nModèle entraîné.\n")
+            else:
+                self.etat_lancement.configure(text="Échec de l'entraînement : voir le journal ci-dessous.")
+                if code == -1:
+                    self.ecrire_journal(derniere + "\n")
+                messagebox.showerror("Échec", "L'entraînement a échoué. Le détail est dans le journal.", parent=self)
+            return
         chemin = Path(derniere) if derniere.endswith(".html") else None
         if chemin and not chemin.is_absolute():
             chemin = ICI / chemin
@@ -857,6 +909,10 @@ class Application(tk.Tk):
 
     def quitter(self):
         self.memoriser_prenom()
+        if str(self.bouton_lancer.cget("state")) == "disabled" and not messagebox.askyesno(
+                "Tâche en cours", "Un rapport ou un entraînement est en cours : il sera interrompu.\n\nQuitter quand même ?",
+                parent=self):
+            return
         if self.proposer_enregistrement():
             self.destroy()
 
@@ -888,8 +944,9 @@ class Application(tk.Tk):
                  "mais cela aide aussi le modèle).\n"
                  "3. Cliquez sur « Enregistrer les corrections ». Le fichier est écrit directement dans le dossier "
                  "corrections\\ ; un nouvel enregistrement le remplace, il n'y a jamais de doublon.\n"
-                 "4. Réentraînez le modèle (2_entrainer.bat) pour qu'il en tienne compte, et partagez le fichier "
-                 "(4_envoyer_corrections.bat ou par email).\n"),
+                 "4. Réentraînez le modèle (bouton « Réentraîner le modèle » de l'onglet « Nouveau rapport ») pour "
+                 "qu'il en tienne compte. Pour partager vos corrections, faites un commit et un push du dossier "
+                 "corrections\\ sur le dépôt Git.\n"),
             ("h", "Format du fichier (si vous l'écrivez ou le modifiez à la main)\n"),
             ("", "Nom : "), ("code", "corrections_<début>_<fin>_<prénom>.csv"),
             ("", "\n(n'importe quel nom en .csv fonctionne s'il est dans le dossier corrections\\).\n"

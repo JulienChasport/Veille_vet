@@ -1,8 +1,9 @@
 # Corrections
 
-Déposez ici, tels quels, les fichiers de corrections : les vôtres comme ceux qu'on vous envoie.
-Le script d'entraînement (`2_entrainer.bat`) lit tous les `*.csv` de ce dossier et fait peser ces corrections
-5 fois plus que les étiquettes automatiques.
+Ce dossier contient les fichiers de corrections. Il est partagé par le dépôt Git (commit et push pour partager les
+vôtres, `git pull` pour récupérer celles des autres). L'entraînement (bouton « Réentraîner le modèle » de l'interface,
+ou `2_entrainer.bat`) lit tous les `*.csv` de ce dossier et fait peser ces corrections 5 fois plus que les étiquettes
+automatiques.
 
 **Faire des corrections** : ouvrez le rapport HTML, cliquez sur **corriger** à côté d'un article mal classé, puis
 cochez la ou les bonnes matières, ou **Hors sujet / non retenu**. Ensuite, cliquez sur **Enregistrer mes corrections**
