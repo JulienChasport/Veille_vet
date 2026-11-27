@@ -16,3 +16,6 @@ rapports/
 
 # Preferences locales de l interface (prenom)
 interface_prefs.json
+
+# Historique local des entrainements (lu par l interface)
+historique_entrainements.json

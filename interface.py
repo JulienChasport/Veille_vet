@@ -8,7 +8,7 @@ Trois onglets :
                                enregistrer corrections/corrections_<periode>_<prenom>.csv
   3. Format des corrections  : le format attendu des fichiers + verification d'un fichier
 
-Lancement : 5_interface.bat (ou python interface.py). Aucune dependance en plus de Python (tkinter est fourni).
+Lancement : interface.bat (ou python interface.py). Aucune dependance en plus de Python (tkinter est fourni).
 """
 import calendar
 import csv
@@ -36,6 +36,7 @@ PREFS = ICI / "interface_prefs.json"
 MATIERES = list(vv.CATEGORIES)
 AUTRE = vv.CLASS_OTHER
 ENTETE = ["pmid", "titre", "matiere_corrigee", "note"]
+PRIORITE = "À vérifier en priorité"
 
 # --------------------------------------------------------------------------- #
 # OUTILS
@@ -148,6 +149,88 @@ class Calendrier(tk.Toplevel):
         self.destroy()
 
 
+def lire_historique():
+    try:
+        return json.loads(em.HISTORIQUE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+
+
+def evolution(actuel, precedent):
+    """Ecart en points de pourcentage, affiche seulement s'il y a un precedent."""
+    if actuel is None or precedent is None:
+        return ""
+    d = round((actuel - precedent) * 100)
+    return "=" if d == 0 else f"{d:+d} pts"
+
+
+class FenetreQualite(tk.Toplevel):
+    """Resultats du dernier entrainement, compares au precedent."""
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.title("Qualité du modèle")
+        self.transient(parent)
+        self.geometry("680x560")
+        f = ttk.Frame(self, padding=14)
+        f.pack(fill="both", expand=True)
+        hist = lire_historique()
+        if not hist:
+            ttk.Label(f, text="Aucune évaluation enregistrée pour l'instant.\n\nElle est calculée à chaque entraînement : "
+                              "cliquez sur « Réentraîner le modèle ».", justify="left").pack(anchor="w")
+            ttk.Button(f, text="Fermer", command=self.destroy).pack(side="bottom", anchor="e")
+            return
+        e, prec = hist[-1], (hist[-2] if len(hist) > 1 else {})
+        try:
+            quand = dt.datetime.fromisoformat(e["date"]).strftime("%d/%m/%Y à %H:%M")
+        except (KeyError, ValueError):
+            quand = "?"
+        ttk.Label(f, text=f"Entraînement du {quand}", style="Titre.TLabel").pack(anchor="w")
+        ttk.Label(f, text=f"{e['n_mesh']} articles étiquetés automatiquement (MeSH) + {e['n_corrections']} corrections. "
+                          + ("Comparaison avec l'entraînement précédent." if prec else "Premier entraînement évalué."),
+                  style="Aide.TLabel", wraplength=640, justify="left").pack(anchor="w", pady=(2, 10))
+
+        # 1. vos corrections
+        c, cp = e.get("corrections"), prec.get("corrections") or {}
+        cadre = ttk.LabelFrame(f, text=" Vos corrections : le modèle les retrouve-t-il ? ", padding=8)
+        cadre.pack(fill="x")
+        if c:
+            ttk.Label(cadre, text=f"Sans aucune correction : {c['sans']:.0%}      Avec vos corrections : {c['avec']:.0%}"
+                                  + (f"   ({evolution(c['avec'], cp.get('avec'))})" if cp else ""),
+                      font=("Segoe UI", 11, "bold")).pack(anchor="w")
+            ttk.Label(cadre, style="Aide.TLabel", wraplength=630, justify="left", text=(
+                f"Part de vos {c['n']} corrections que le modèle donne juste sans les avoir vues : chacune est prédite par "
+                "un modèle entraîné sur toutes les autres. Si « avec » dépasse « sans », vos corrections lui apprennent "
+                "quelque chose. Le score « sans » est bas par nature : on corrige justement là où le modèle se trompait.")
+                      ).pack(anchor="w", pady=(4, 0))
+        else:
+            ttk.Label(cadre, style="Aide.TLabel", text="Pas assez de corrections pour mesurer leur effet (il en faut au moins 5)."
+                      ).pack(anchor="w")
+
+        # 2. par matiere
+        ttk.Label(f, text=f"Par matière (sur {e['n_test']} articles mis de côté, étiquetés par PubMed)",
+                  style="Titre.TLabel").pack(anchor="w", pady=(12, 4))
+        cols = ("m", "n", "ret", "tete", "evo")
+        t = ttk.Treeview(f, columns=cols, show="headings", height=len(e["par_matiere"]))
+        for col, titre, larg, anc in (("m", "Matière", 200, "w"), ("n", "Articles", 70, "center"),
+                                      ("ret", f"Retrouvée (≥ {e['seuil']:.0%})", 130, "center"),
+                                      ("tete", "En 1re position", 120, "center"), ("evo", "Évol. 1re pos.", 90, "center")):
+            t.heading(col, text=titre)
+            t.column(col, width=larg, anchor=anc, stretch=col == "m")
+        pm_prec = prec.get("par_matiere", {})
+        for m, v in e["par_matiere"].items():
+            t.insert("", "end", values=(m, v["n"], f"{v['retrouvee']:.0%}", f"{v['en_tete']:.0%}",
+                                        evolution(v["en_tete"], pm_prec.get(m, {}).get("en_tete"))))
+        t.pack(fill="x")
+        ttk.Label(f, style="Aide.TLabel", wraplength=640, justify="left", text=(
+            f"Retrouvée : la matière atteint le seuil, l'article apparaît bien dans sa section. En 1re position : c'est la "
+            f"matière principale proposée. Ensemble : {e['rien_perdu']:.0%} des articles de vos matières sont rangés quelque "
+            f"part, et {e['autre_range']:.0%} des articles hors sujet sont rangés quand même (à écarter à la main). "
+            "Ces chiffres reposent sur les étiquettes de PubMed : ils bougent peu avec vos corrections.")
+                  ).pack(anchor="w", pady=(6, 0))
+        ttk.Button(f, text="Fermer", command=self.destroy).pack(side="bottom", anchor="e")
+
+
 def lire_prefs():
     try:
         return json.loads(PREFS.read_text(encoding="utf-8"))
@@ -207,6 +290,37 @@ def charger_rapport(html_path, json_path):
                  "url": f"https://pubmed.ncbi.nlm.nih.gov/{p}/", "doi": ""} for p, v in arts.items()]
     return {"periode": json.loads(m_per.group(1)), "complet": False, "note": "", "erreurs": [],
             "articles": articles}
+
+
+def probas_article(a):
+    """Probabilite de chaque matiere ; reconstituee en partie pour les rapports sans le champ 'probas'."""
+    if a.get("probas"):
+        return a["probas"]
+    p = {}
+    if a.get("meilleure_piste"):
+        p[a["meilleure_piste"][0]] = a["meilleure_piste"][1]
+    if a.get("confiance") is not None and a.get("matiere") in MATIERES:
+        p[a["matiere"]] = a["confiance"]
+    for n, x in a.get("secondaires") or []:
+        if x is not None:
+            p[n] = x
+    return p
+
+
+ZONE_DE_DOUTE = 0.35        # une matiere entre 35 et 65 % : le modele hesite (environ 1 article retenu sur 5)
+
+
+def incertitude(a):
+    """Score de doute (0 a 1) d'un article retenu, ou None si son classement parait sur.
+    Chaque matiere est une question oui/non : le modele hesite le plus quand la probabilite est proche de 50 %.
+    Ce sont ces corrections qui apprennent le plus au modele."""
+    if not a["retenu"]:
+        return None
+    p = probas_article(a)
+    if not p:
+        return None
+    u = max(1 - abs(2 * x - 1) for x in p.values())     # 1 a 50 %, 0 a 0 ou 100 %
+    return u if u >= 1 - abs(2 * ZONE_DE_DOUTE - 1) else None
 
 
 def lire_fichier_corrections(path):
@@ -326,6 +440,8 @@ class Application(tk.Tk):
         self.bouton_lancer.pack(side="left")
         self.bouton_entrainer = ttk.Button(lancement, text="Réentraîner le modèle", command=self.entrainer)
         self.bouton_entrainer.pack(side="right")
+        ttk.Button(lancement, text="Qualité du modèle", command=lambda: FenetreQualite(self)
+                   ).pack(side="right", padx=6)
         Bulle(self.bouton_entrainer, "À faire après de nouvelles corrections (quelques minutes la 1re fois)")
         self.etat_lancement = ttk.Label(lancement, text="", style="Aide.TLabel")
         self.etat_lancement.pack(side="left", padx=12)
@@ -443,13 +559,14 @@ class Application(tk.Tk):
         self.bouton_lancer.configure(state="normal")
         self.bouton_entrainer.configure(state="normal")
         if self.tache == "entrainement":
-            try:                                # meme journal que 2_entrainer.bat
+            try:                                # meme journal que entrainer.bat
                 (ICI / "dernier_entrainement.log").write_text(self.journal.get("1.0", "end"), encoding="utf-8")
             except OSError:
                 pass
             if code == 0 and vv.MODEL_PATH.exists():
                 self.etat_lancement.configure(text="Modèle entraîné : vous pouvez lancer un rapport.")
                 self.ecrire_journal("\nModèle entraîné.\n")
+                FenetreQualite(self)
             else:
                 self.etat_lancement.configure(text="Échec de l'entraînement : voir le journal ci-dessous.")
                 if code == -1:
@@ -500,9 +617,10 @@ class Application(tk.Tk):
         ttk.Label(filtres, text="Afficher :").pack(side="left")
         self.var_filtre = tk.StringVar(value="Tous les articles")
         self.choix_filtre = ttk.Combobox(filtres, textvariable=self.var_filtre, state="readonly", width=30, values=(
-            ["Tous les articles", "Retenus", "Corrigés", "Non corrigés"] + MATIERES
+            ["Tous les articles", PRIORITE, "Retenus", "Corrigés", "Non corrigés"] + MATIERES
             + [vv.OTHER_LABEL, "Écartés (grands animaux, etc.)"]))
         self.choix_filtre.pack(side="left", padx=4)
+        Bulle(self.choix_filtre, f"« {PRIORITE} » : les articles au classement douteux, les plus utiles à corriger")
         self.choix_filtre.bind("<<ComboboxSelected>>", lambda e: self.remplir_liste())
         ttk.Label(filtres, text="  Rechercher :").pack(side="left")
         self.var_recherche = tk.StringVar()
@@ -656,7 +774,10 @@ class Application(tk.Tk):
             self.lbl_fichier.configure(text="")
         n_ret = sum(1 for a in r["articles"] if a["retenu"])
         info = f"{len(r['articles'])} articles · {n_ret} retenus"
-        if not r["complet"]:
+        n_prio = sum(1 for a in r["articles"] if a["pmid"] not in self.corr and incertitude(a) is not None)
+        if r["complet"]:
+            info += f" · {n_prio} à vérifier en priorité"
+        else:
             info += " · rapport ancien : relancez-le pour voir résumés et pourcentages"
         self.info_rapport.configure(text=info)
         self.pmid_courant = None
@@ -689,6 +810,8 @@ class Application(tk.Tk):
     def garder(self, a, filtre, recherche):
         if recherche and recherche not in a["titre"].lower() and recherche not in a["pmid"]:
             return False
+        if filtre == PRIORITE:
+            return a["pmid"] not in self.corr and incertitude(a) is not None
         if filtre == "Retenus":
             return a["retenu"]
         if filtre == "Corrigés":
@@ -710,8 +833,11 @@ class Application(tk.Tk):
         self.liste.delete(*self.liste.get_children())
         arts = [a for a in self.rapport["articles"] if self.garder(a, filtre, recherche)]
         ordre = {m: i for i, m in enumerate(MATIERES)}
-        arts.sort(key=lambda a: (not a["retenu"], ordre.get(a["proposees"][0], 99) if a["proposees"] else 98,
-                                 -(a["confiance"] or 0)))
+        if filtre == PRIORITE:              # les plus douteux d'abord
+            arts.sort(key=lambda a: -incertitude(a))
+        else:
+            arts.sort(key=lambda a: (not a["retenu"], ordre.get(a["proposees"][0], 99) if a["proposees"] else 98,
+                                     -(a["confiance"] or 0)))
         for a in arts:
             self.liste.insert("", "end", iid=a["pmid"], values=self.valeurs_ligne(a), tags=self.tags_ligne(a))
         if self.pmid_courant and self.liste.exists(self.pmid_courant):
@@ -941,7 +1067,8 @@ class Application(tk.Tk):
                  "2. Cliquez sur un article mal classé, puis cochez la ou les bonnes matières dans le cadre "
                  "« Correction ». « Hors sujet / non retenu » signifie que l'article ne relève d'aucune matière suivie. "
                  "Si la proposition est juste, vous pouvez la valider avec « Confirmer la proposition » (facultatif, "
-                 "mais cela aide aussi le modèle).\n"
+                 "mais cela aide aussi le modèle). Le filtre « À vérifier en priorité » montre d'abord les articles "
+                 "où le modèle hésite : ce sont les corrections les plus utiles.\n"
                  "3. Cliquez sur « Enregistrer les corrections ». Le fichier est écrit directement dans le dossier "
                  "corrections\\ ; un nouvel enregistrement le remplace, il n'y a jamais de doublon.\n"
                  "4. Réentraînez le modèle (bouton « Réentraîner le modèle » de l'onglet « Nouveau rapport ») pour "

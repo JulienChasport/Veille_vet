@@ -24,6 +24,7 @@ import argparse
 import csv
 import datetime as dt
 import glob
+import json
 import random
 import re
 import sys
@@ -50,6 +51,7 @@ assert list(MESH) == list(vv.CATEGORIES), "MESH doit avoir les memes matieres qu
 
 CORRECTION_WEIGHT = 5.0     # une correction manuelle pese 5 fois un article etiquete par MeSH
 MIN_TEXT_LEN = 80           # on ignore les notices sans resume exploitable
+HISTORIQUE = Path(__file__).with_name("historique_entrainements.json")   # evaluation de chaque entrainement
 
 
 # --------------------------------------------------------------------------- #
@@ -83,7 +85,6 @@ def collecter_etiquettes(annees, cap_autre):
 
 def telecharger(pmids, cache_path=None):
     """Telecharge les notices ; garde un cache disque pour ne pas tout retelecharger a chaque essai."""
-    import json
     cache = {}
     if cache_path and Path(cache_path).exists():
         try:
@@ -241,7 +242,64 @@ def evaluer(rows, seuil):
     print("  rien perdu        = part des articles de vos matieres rangee quelque part (pas en 'Hors categories')")
     print("  bonne 1re         = quand l'article est range, sa 1re matiere est une vraie matiere")
     print("  Autre a ecarter   = part des articles hors matieres quand meme ranges (a trier a la main)")
-    return pipe
+
+    par_matiere = {}
+    for j, c in enumerate(CATS):
+        idx = np.where(Y[:, j] == 1)[0]
+        if len(idx):
+            par_matiere[c] = {"n": int(len(idx)), "retrouvee": float(np.mean(P[idx, j] >= seuil)),
+                              "en_tete": float(np.mean(top[idx] == j))}
+    ranges = np.where(en_matiere & (pmax >= seuil))[0]
+    resume = {
+        "n_test": len(test), "seuil": seuil, "par_matiere": par_matiere,
+        "matiere_retrouvee": float(np.mean(P[Y == 1] >= seuil)),
+        "rien_perdu": float(np.mean(pmax[en_matiere] >= seuil)),
+        "bonne_1re": float(np.mean([Y[i, top[i]] == 1 for i in ranges] or [0])),
+        "autre_range": float(np.mean(pmax[~en_matiere] >= seuil)) if (~en_matiere).any() else 0.0,
+    }
+    return pipe, resume
+
+
+def correction_respectee(p, labs, seuil):
+    """Le modele, sans avoir vu cette correction, donne-t-il le bon resultat ?
+    'Autre' : aucune matiere au-dessus du seuil ; sinon : sa 1re matiere fait partie des matieres corrigees."""
+    if labs == {vv.CLASS_OTHER}:
+        return max(p) < seuil
+    return CATS[int(p.argmax())] in labs
+
+
+def evaluer_corrections(pipe_sans, mesh_rows, corr_rows, seuil, plis=5):
+    """Mesure l'apport des corrections, sur des corrections que le modele n'a pas vues :
+    - 'sans' : modele entraine sur les seules etiquettes MeSH ;
+    - 'avec' : validation croisee, chaque correction est predite par un modele entraine sur MeSH + les AUTRES corrections."""
+    if len(corr_rows) < plis:
+        return None
+    textes = [r[1] for r in corr_rows]
+    sans = [correction_respectee(p, r[2], seuil) for p, r in zip(pipe_sans.predict_proba(textes), corr_rows)]
+    avec = [None] * len(corr_rows)
+    ordre = list(range(len(corr_rows)))
+    random.Random(0).shuffle(ordre)
+    for k in range(plis):
+        test = set(ordre[k::plis])
+        pipe = ajuster(construire_pipeline(), mesh_rows + [r for i, r in enumerate(corr_rows) if i not in test])
+        idx = sorted(test)
+        for i, p in zip(idx, pipe.predict_proba([textes[i] for i in idx])):
+            avec[i] = correction_respectee(p, corr_rows[i][2], seuil)
+    res = {"n": len(corr_rows), "sans": sum(sans) / len(sans), "avec": sum(avec) / len(avec)}
+    print(f"\nVos corrections ({res['n']}), predites sans les avoir vues :")
+    print(f"  modele sans corrections : {res['sans']:.0%} correctes")
+    print(f"  modele avec les autres corrections : {res['avec']:.0%} correctes")
+    return res
+
+
+def enregistrer_historique(chemin, entree):
+    """Ajoute l'evaluation de cet entrainement a l'historique (lu par l'interface)."""
+    try:
+        hist = json.loads(Path(chemin).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        hist = []
+    hist.append(entree)
+    Path(chemin).write_text(json.dumps(hist[-50:], ensure_ascii=False, indent=1), encoding="utf-8")
 
 
 # --------------------------------------------------------------------------- #
@@ -259,6 +317,8 @@ def main():
     ap.add_argument("--cache", default=str(Path(__file__).with_name("cache_notices.json")),
                     help="cache des notices telechargees (evite de tout retelecharger)")
     ap.add_argument("--sans-cache", action="store_true", help="ignorer le cache et tout retelecharger")
+    ap.add_argument("--historique", default=str(HISTORIQUE),
+                    help="fichier ou ajouter l'evaluation de chaque entrainement ('' pour ne rien ecrire)")
     args = ap.parse_args()
 
     try:
@@ -287,9 +347,14 @@ def main():
         sys.exit(f"Seulement {n_mesh} articles exploitables : verifiez l'acces a PubMed.")
 
     import joblib
-    evaluer(evalrows, args.seuil)
+    pipe_mesh, evaluation = evaluer(evalrows, args.seuil)
+    evaluation["corrections"] = evaluer_corrections(pipe_mesh, evalrows, rows[n_mesh:], args.seuil)
+    evaluation.update(date=dt.datetime.now().isoformat(timespec="seconds"), n_mesh=n_mesh,
+                      n_corrections=len(rows) - n_mesh, matieres=CATS)
     pipe = ajuster(construire_pipeline(), rows)
-    joblib.dump({"pipeline": pipe, "classes": CATS, "format": 2}, args.sortie)
+    joblib.dump({"pipeline": pipe, "classes": CATS, "format": 2, "evaluation": evaluation}, args.sortie)
+    if args.historique:
+        enregistrer_historique(args.historique, evaluation)
     print(f"\nModele enregistre : {args.sortie}  ({n_mesh} articles MeSH + {len(rows) - n_mesh} corrections)")
 
 

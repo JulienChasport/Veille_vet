@@ -12,5 +12,5 @@ if errorlevel 1 (
 python -m pip install --upgrade scikit-learn joblib
 if errorlevel 1 ( echo Echec de l'installation. & pause & exit /b 1 )
 echo.
-echo Installation terminee. Etape suivante : 2_entrainer.bat
+echo Installation terminee. Etape suivante : entrainer.bat
 pause

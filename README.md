@@ -15,20 +15,24 @@ Prérequis : Python 3.8+ et `pip install scikit-learn`.
    probable si elle atteint le **seuil bas de 10 %** (inclusif). Toutes les autres matières à partir de **30 %**
    (`--seuil-secondaire`) sont aussi signalées, et l'article **apparaît dans chacune de ces sections** (marqué « déjà classé en : … »).
    Sous le seuil, l'article va dans « Hors catégories suivies » avec sa meilleure piste, pour ne rien perdre.
-3. **Rapport** : HTML groupé par matière avec les % de confiance et un bouton « corriger » sur chaque article (et, avec `--csv`, un CSV complet).
+3. **Rapport** : HTML groupé par matière avec les % de confiance (et, avec `--csv`, un CSV complet). Les corrections se
+   font dans l'interface.
 
 ## Interface graphique (le plus simple)
 
-**`5_interface.bat`** est le seul fichier à ouvrir. Il suffit d'avoir Python installé : au premier lancement, il installe
+**`interface.bat`** est le seul fichier à ouvrir. Il suffit d'avoir Python installé : au premier lancement, il installe
 scikit-learn s'il manque, puis l'interface propose d'entraîner le modèle s'il n'existe pas encore sur le poste. Le bouton
-« Réentraîner le modèle » sert ensuite après de nouvelles corrections. `1_installer.bat` et `2_entrainer.bat` restent
+« Réentraîner le modèle » sert ensuite après de nouvelles corrections. `installer.bat` et `entrainer.bat` restent
 utiles pour une planification ou en dépannage. La fenêtre a trois onglets :
 - **Nouveau rapport** : date de début et date de fin (aujourd'hui par défaut), à taper ou à choisir dans un calendrier,
   raccourcis (30 derniers jours, 3 ou 6 derniers mois), seuils, puis « Lancer le rapport ». Le journal s'affiche en
-  direct et le rapport s'ouvre à la fin. L'interface utilise toujours le modèle entraîné.
+  direct et le rapport s'ouvre à la fin. L'interface utilise toujours le modèle entraîné. On y trouve aussi
+  « Réentraîner le modèle » et « Qualité du modèle » (voir plus bas).
 - **Rapports et corrections** : liste des articles du rapport (filtre par matière, recherche), titre, résumé et
   liens PubMed/DOI. Cochez les bonnes matières (ou « Hors sujet ») pour corriger, puis « Enregistrer les corrections » :
   le fichier `corrections\corrections_<période>_<prénom>.csv` est écrit directement, et repris si vous rouvrez le rapport.
+  Le filtre **« À vérifier en priorité »** montre d'abord les articles où le modèle hésite (une matière entre 35 et 65 %) :
+  ce sont les corrections qui lui apprennent le plus.
 - **Format des corrections** : le format attendu des fichiers, et un vérificateur de fichiers.
 
 Les rapports créés avant l'interface s'ouvrent aussi, mais sans résumés ni pourcentages (relancez-les pour les avoir).
@@ -58,38 +62,57 @@ Sorties dans `./rapports/` : `rapport_<début>_<fin>.html`, `.json` (données po
 
 ## Vérification manuelle et corrections
 
-Le plus simple est l'interface (onglet « Rapports et corrections », voir plus haut). On peut aussi corriger **dans le
-rapport HTML**, sans Word ni Excel :
-1. Cliquez sur **corriger** à côté d'un article mal classé et cochez la ou les bonnes matières, ou **Hors sujet / non retenu**.
-   Les corrections restent mémorisées dans le navigateur : vous pouvez fermer le rapport et reprendre plus tard.
-2. Cliquez sur **Enregistrer mes corrections** en bas de la page et choisissez le dossier `corrections\` de la veille.
-   Le fichier `corrections_<période>_<prénom>.csv` est remplacé à chaque nouvel enregistrement, donc il n'y a pas de doublon.
+Les corrections se font dans l'interface (onglet « Rapports et corrections », voir plus haut). Le fichier
+`corrections_<période>_<prénom>.csv` est remplacé à chaque nouvel enregistrement : il n'y a pas de doublon. Le format,
+pour écrire ou modifier un fichier à la main, est détaillé dans l'onglet « Format des corrections ».
 
-Pour réentraîner avec toutes les corrections : bouton « Réentraîner le modèle » de l'interface (ou `2_entrainer.bat`).
+Pour réentraîner avec toutes les corrections : bouton « Réentraîner le modèle » de l'interface (ou `entrainer.bat`).
 Il lit automatiquement `corrections\*.csv`. Les corrections
 pèsent 5 fois plus que les articles étiquetés automatiquement : le modèle s'améliore mois après mois. Les notices
 téléchargées sont gardées dans `cache_notices.json` : les réentraînements suivants sont beaucoup plus rapides.
 
+**Qualité du modèle** : après chaque entraînement, une fenêtre montre
+- l'effet de vos corrections : la part de vos corrections que le modèle retrouve sans les avoir vues, sans aucune
+  correction puis avec les autres (validation croisée). Si « avec » dépasse « sans », les corrections servent ;
+- par matière, la part d'articles retrouvés et classés en 1re position (articles mis de côté, étiquetés par PubMed),
+  avec l'évolution depuis l'entraînement précédent.
+
+L'historique est gardé localement dans `historique_entrainements.json`.
+
+## Ajouter une matière (ex. cardiologie)
+
+1. `veille_vet.py` : ajouter la matière et ses mots-clés dans `CATEGORIES`.
+2. `entrainer_modele.py` : ajouter sa requête MeSH dans `MESH`, au même rang (ex. `'"Heart Diseases"[mh]'`).
+3. Réentraîner le modèle. L'interface, les corrections et les tests suivent automatiquement la liste des matières.
+
+## Tests
+
+```bash
+python -m unittest discover -s tests -v
+```
+Sans réseau ni modèle, en moins d'une seconde : interprétation et lecture des corrections, dates, priorité de
+vérification, rapport HTML/JSON, historique. À lancer après toute modification du code.
+
 ## Partage du projet (Git)
 
 Le dépôt contient le code, les lanceurs et le dossier `corrections\`. Ne sont **pas** versionnés : `rapports\`, le modèle
-(`*.joblib`), le cache et les journaux (voir `.gitignore`). Chaque personne entraîne son modèle en local (`2_entrainer.bat`) ;
+(`*.joblib`), le cache et les journaux (voir `.gitignore`). Chaque personne entraîne son modèle en local (`entrainer.bat`) ;
 les corrections de tout le monde, elles, circulent par le dépôt.
 
 ```bash
 git clone <adresse-du-depot> veille_vet
 cd veille_vet
-5_interface.bat          # installe ce qui manque, entraîne le modèle au 1er lancement, puis tout se fait dans l'interface
+interface.bat            # installe ce qui manque, entraîne le modèle au 1er lancement, puis tout se fait dans l'interface
 ```
 Partager ses corrections : commit et push du dossier `corrections\`. Récupérer celles des autres : `git pull`, puis
 réentraîner. Sans Git, les corrections restent simplement sur le poste et servent à son propre modèle.
 
 ## Planification mensuelle
 
-Sous Windows, le plus simple : Planificateur de tâches → tâche mensuelle → programme `3_lancer_veille.bat` avec l'argument
+Sous Windows, le plus simple : Planificateur de tâches → tâche mensuelle → programme `lancer_veille.bat` avec l'argument
 `silencieux` (pas d'ouverture du rapport, pas de pause). Les rapports s'accumulent dans `rapports\`, et le journal du dernier
-lancement est dans `dernier_lancement.log`. Le PC qui planifie doit avoir Python + scikit-learn (`1_installer.bat`) et le
-modèle (`2_entrainer.bat`, ou copier `modele_matieres.joblib`).
+lancement est dans `dernier_lancement.log`. Le PC qui planifie doit avoir Python + scikit-learn (`installer.bat`) et le
+modèle (`entrainer.bat`, ou copier `modele_matieres.joblib`).
 
 **Linux / macOS (cron)** — le 2 de chaque mois à 7h :
 ```
