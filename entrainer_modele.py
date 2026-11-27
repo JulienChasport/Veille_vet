@@ -131,13 +131,37 @@ def interpreter_matieres(brut):
     return labs, rejets
 
 
+FORMATS_DATE = ("%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d",
+                "%d/%m/%Y %H:%M:%S", "%d/%m/%Y %H:%M", "%d/%m/%Y")    # ISO (interface) ou reecrit par Excel
+
+
+def lire_date_correction(valeur):
+    """Date de la colonne 'date' d'une correction, ou None si absente ou illisible."""
+    valeur = (valeur or "").strip()
+    for fmt in FORMATS_DATE:
+        try:
+            return dt.datetime.strptime(valeur, fmt)
+        except ValueError:
+            pass
+    return None
+
+
+def anteriorite(date, date_fichier):
+    """Cle de tri pour savoir quelle correction l'emporte quand un article est corrige plusieurs fois.
+    La date ecrite dans le fichier fait foi : la date du fichier sur le disque change a chaque git clone/pull.
+    Une correction sans date (anciens fichiers) compte comme plus ancienne que toute correction datee."""
+    return (1, date, date_fichier) if date else (0, date_fichier, date_fichier)
+
+
 def lire_corrections(motif):
-    """Lit les colonnes 'pmid' et 'matiere_corrigee' de tous les CSV deposes dans corrections/
-    (fichiers enregistres depuis le rapport HTML ou l'interface, ou n'importe quel CSV avec ces deux colonnes).
+    """Lit les colonnes 'pmid' et 'matiere_corrigee' (et 'date' si presente) de tous les CSV deposes dans corrections/
+    (fichiers enregistres depuis l'interface, ou n'importe quel CSV avec ces deux colonnes).
     Renvoie {pmid: {matieres}}. Plusieurs matieres possibles, separees par + ou , ou | (ex. 'onco+hemato').
-    'autre' = hors matieres. Si un article est corrige dans plusieurs fichiers, le plus recent l'emporte."""
-    out = {}
+    'autre' = hors matieres. Si un article est corrige plusieurs fois, la correction la plus recente l'emporte
+    (voir anteriorite)."""
+    out, cles = {}, {}
     for fichier in sorted(glob.glob(motif), key=lambda f: Path(f).stat().st_mtime):
+        date_fichier = dt.datetime.fromtimestamp(Path(fichier).stat().st_mtime)
         brut_fichier = Path(fichier).read_bytes()
         try:
             texte = brut_fichier.decode("utf-8-sig")
@@ -157,7 +181,9 @@ def lire_corrections(motif):
             for val in rejets:
                 vv.log(f"  ! correction ignoree (PMID {pmid}) : '{val}' est ambigu ou inconnu")
             if not rejets and labs:
-                out[pmid] = labs
+                cle = anteriorite(lire_date_correction(row.get("date")), date_fichier)
+                if pmid not in cles or cle >= cles[pmid]:
+                    out[pmid], cles[pmid] = labs, cle
                 n += 1
         vv.log(f"  {Path(fichier).name} : {n} corrections")
     vv.log(f"{len(out)} corrections manuelles lues")

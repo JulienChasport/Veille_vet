@@ -12,4 +12,6 @@ L'onglet « Format des corrections » détaille le format et vérifie les fichie
 
 Format (pour info) : `pmid;titre;matiere_corrigee`, avec plusieurs matières séparées par `+` (`Oncologie+Hematologie / immunologie`,
 les débuts suffisent : `onco+hemato`), ou `autre` pour un article hors de vos matières. Une colonne `note` facultative est ignorée.
-Si un article est corrigé dans plusieurs fichiers, c'est le fichier le plus récent qui l'emporte.
+Une colonne `date`, remplie par l'interface, date chaque correction : si un article est corrigé plusieurs fois, la
+correction la plus récente l'emporte. Une correction sans date compte comme plus ancienne que toute correction datée
+(la date des fichiers sur le disque n'est pas fiable : elle change à chaque `git pull`).

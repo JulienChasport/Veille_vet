@@ -89,7 +89,8 @@ class LectureDesFichiersDeCorrections(unittest.TestCase):
                                           "222;Titre B;autre;\r\n")
         lues, erreurs = ui.lire_fichier_corrections(p)
         self.assertEqual(erreurs, [])
-        self.assertEqual(lues["111"], {"labels": ["Hematologie / immunologie", "Oncologie"], "note": "à vérifier"})
+        self.assertEqual(lues["111"], {"labels": ["Hematologie / immunologie", "Oncologie"], "note": "à vérifier",
+                                       "date": None})
         self.assertEqual(lues["222"]["labels"], [AUTRE])
 
     def test_fichier_reenregistre_par_excel_en_cp1252(self):
@@ -127,6 +128,89 @@ class LectureDesFichiersDeCorrections(unittest.TestCase):
         os.utime(recent, (t - 3600, t - 3600))      # b.csv plus ancien que a.csv malgre l'ordre alphabetique
         os.utime(ancien, (t, t))
         self.assertEqual(em.lire_corrections(str(Path(self.dossier) / "*.csv"))["7"], {"Oncologie"})
+
+
+class DateDesCorrections(unittest.TestCase):
+    """La colonne 'date' fait foi : la date des fichiers sur le disque change a chaque git clone/pull."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.motif = str(Path(self.tmp.name) / "*.csv")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def fichier(self, nom, lignes, age_disque):
+        p = ecrire(self.tmp.name, nom, "pmid;titre;matiere_corrigee;note;date\r\n" + "".join(l + "\r\n" for l in lignes))
+        t = time.time() - age_disque
+        os.utime(p, (t, t))
+        return p
+
+    def deux_choix(self):
+        """Ce que retiennent l'entrainement et l'interface pour le PMID 1."""
+        return (em.lire_corrections(self.motif)["1"],
+                set(ui.corrections_du_dossier(self.tmp.name)["1"][-1]["labels"]))
+
+    def test_la_date_ecrite_l_emporte_sur_la_date_du_fichier(self):
+        self.fichier("recent.csv", ["1;x;neuro;;2026-11-20T09:00:00"], age_disque=3600)
+        self.fichier("telecharge_apres.csv", ["1;x;onco;;2026-10-02T09:00:00"], age_disque=0)   # git pull recent
+        self.assertEqual(self.deux_choix(), ({"Neurologie"}, {"Neurologie"}))
+
+    def test_sans_date_compte_comme_plus_ancien(self):
+        self.fichier("date.csv", ["1;x;neuro;;2026-01-01"], age_disque=3600)
+        self.fichier("sans_date.csv", ["1;x;onco;;"], age_disque=0)
+        self.assertEqual(self.deux_choix(), ({"Neurologie"}, {"Neurologie"}))
+
+    def test_sans_date_des_deux_cotes_le_fichier_le_plus_recent(self):
+        self.fichier("a.csv", ["1;x;neuro;;"], age_disque=3600)
+        self.fichier("b.csv", ["1;x;onco;;"], age_disque=0)
+        self.assertEqual(self.deux_choix(), ({"Oncologie"}, {"Oncologie"}))
+
+    def test_formats_de_date(self):
+        attendu = dt.datetime(2026, 11, 27, 10, 15)
+        for v in ("2026-11-27T10:15:00", "2026-11-27 10:15", "27/11/2026 10:15"):   # interface, Excel
+            self.assertEqual(em.lire_date_correction(v), attendu)
+        self.assertEqual(em.lire_date_correction("27/11/2026"), dt.datetime(2026, 11, 27))
+        self.assertIsNone(em.lire_date_correction(""))
+        self.assertIsNone(em.lire_date_correction("hier"))
+
+    def test_date_ecrite_par_l_interface_relue(self):
+        d = dt.datetime(2026, 11, 27, 10, 15, 42)
+        self.assertEqual(em.lire_date_correction(d.isoformat(timespec="seconds")), d)
+
+
+class CorrectionsDeTousLesFichiers(unittest.TestCase):
+    """Corrections deja faites dans d'autres fichiers (autres periodes, autres personnes) et desaccords."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        d, t = self.tmp.name, time.time()
+        self.a = ecrire(d, "a.csv", "pmid;titre;matiere_corrigee\r\n1;x;onco\r\n2;x;neuro\r\n")
+        self.b = ecrire(d, "b.csv", "pmid;titre;matiere_corrigee\r\n1;x;hemato\r\n3;x;autre\r\n")
+        self.c = ecrire(d, "c.csv", "pmid;titre;matiere_corrigee\r\n2;x;Neurologie\r\n")
+        for i, p in enumerate((self.b, self.c, self.a)):       # ordre chronologique : b, c, puis a
+            os.utime(p, (t - 300 + i * 100, t - 300 + i * 100))
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_du_plus_ancien_au_plus_recent(self):
+        toutes = ui.corrections_du_dossier(self.tmp.name)
+        self.assertEqual([e["fichier"] for e in toutes["1"]], ["b.csv", "a.csv"])
+        self.assertEqual(toutes["1"][-1]["labels"], ["Oncologie"])          # celle que l'entrainement retient
+
+    def test_meme_choix_que_l_entrainement(self):
+        toutes = ui.corrections_du_dossier(self.tmp.name)
+        retenues = em.lire_corrections(str(Path(self.tmp.name) / "*.csv"))
+        self.assertEqual({p: set(l[-1]["labels"]) for p, l in toutes.items()}, retenues)
+
+    def test_exclut_son_propre_fichier(self):
+        toutes = ui.corrections_du_dossier(self.tmp.name, sauf=self.a)
+        self.assertEqual([e["fichier"] for e in toutes["1"]], ["b.csv"])
+
+    def test_desaccords(self):
+        d = ui.desaccords(ui.corrections_du_dossier(self.tmp.name))
+        self.assertEqual(list(d), ["1"])      # 2 : meme matiere dans deux fichiers, pas un desaccord
 
 
 class Dates(unittest.TestCase):

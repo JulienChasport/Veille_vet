@@ -35,7 +35,7 @@ CORRECTIONS = ICI / "corrections"
 PREFS = ICI / "interface_prefs.json"
 MATIERES = list(vv.CATEGORIES)
 AUTRE = vv.CLASS_OTHER
-ENTETE = ["pmid", "titre", "matiere_corrigee", "note"]
+ENTETE = ["pmid", "titre", "matiere_corrigee", "note", "date"]
 PRIORITE = "À vérifier en priorité"
 
 # --------------------------------------------------------------------------- #
@@ -345,8 +345,40 @@ def lire_fichier_corrections(path):
             erreurs.append((i, f"PMID {pmid} : « {', '.join(rejets)} » ambigu ou inconnu (ligne ignorée)"))
             continue
         ordre = MATIERES + [AUTRE]
-        out[pmid] = {"labels": sorted(labs, key=ordre.index), "note": (row.get("note") or "").strip()}
+        out[pmid] = {"labels": sorted(labs, key=ordre.index), "note": (row.get("note") or "").strip(),
+                     "date": em.lire_date_correction(row.get("date"))}
     return out, erreurs
+
+
+def corrections_du_dossier(dossier, sauf=None):
+    """Toutes les corrections des fichiers du dossier (sauf le fichier `sauf`) :
+    {pmid: [{"fichier", "date", "labels", "note"}, ...]} de la plus ancienne a la plus recente (meme regle que
+    l'entrainement, voir em.anteriorite), donc la derniere entree est celle que l'entrainement retient."""
+    sauf = Path(sauf).resolve() if sauf else None
+    out = {}
+    for f in sorted(Path(dossier).glob("*.csv"), key=lambda f: f.stat().st_mtime):
+        if sauf and f.resolve() == sauf:
+            continue
+        try:
+            lues, _erreurs = lire_fichier_corrections(f)
+        except (OSError, UnicodeDecodeError, csv.Error):
+            continue
+        date_fichier = dt.datetime.fromtimestamp(f.stat().st_mtime)
+        for p, c in lues.items():
+            out.setdefault(p, []).append(dict(c, fichier=f.name, date=c["date"] or date_fichier,
+                                              cle=em.anteriorite(c["date"], date_fichier)))
+    for l in out.values():
+        l.sort(key=lambda e: e["cle"])          # tri stable : a egalite, le fichier lu en dernier l'emporte
+    return out
+
+
+def desaccords(corrections):
+    """Articles corriges differemment selon les fichiers (meme sous-ensemble de corrections_du_dossier)."""
+    return {p: l for p, l in corrections.items() if len({frozenset(e["labels"]) for e in l}) > 1}
+
+
+def decrire(e):
+    return f"{libelle(e['labels'])} ({e['fichier']}, {e['date']:%d/%m/%Y})"
 
 
 # --------------------------------------------------------------------------- #
@@ -363,7 +395,8 @@ class Application(tk.Tk):
         self.prefs = lire_prefs()
         self.rapport = None           # rapport affiche
         self.arts = {}                # pmid -> article
-        self.corr = {}                # pmid -> {"labels": [...], "note": str}
+        self.corr = {}                # pmid -> {"labels": [...], "note": str}  (votre fichier pour ce rapport)
+        self.autres = {}              # pmid -> corrections des autres fichiers (corrections_du_dossier)
         self.modifie = False
         self.pmid_courant = None
         self.maj_en_cours = False     # evite les boucles quand on remplit le panneau
@@ -653,11 +686,14 @@ class Application(tk.Tk):
                                             ("prop", "Proposé par le rapport", 150, 80, False),
                                             ("pct", "%", 42, 35, False), ("revue", "Revue", 55, 40, False),
                                             ("titre", "Titre", 250, 120, True)):
-            self.liste.heading(col, text=titre)
+            self.liste.heading(col, text=titre, command=lambda c=col: self.trier(c))
             self.liste.column(col, width=larg, minwidth=mini, stretch=ext, anchor="center" if col == "pct" else "w")
+        self.titres_colonnes = {c: self.liste.heading(c, "text") for c in colonnes}
+        self.tri = None                 # (colonne, decroissant) ; None = ordre par defaut
         sbx = ttk.Scrollbar(gauche, orient="horizontal", command=self.liste.xview)
         self.liste.configure(xscrollcommand=sbx.set)
         sbx.pack(side="bottom", fill="x")
+        self.liste.tag_configure("deja", background="#e3eefc")       # corrige dans un autre fichier
         self.liste.tag_configure("corrige", background="#fde7c4")
         self.liste.tag_configure("ecarte", foreground="#888")
         sb = ttk.Scrollbar(gauche, command=self.liste.yview)
@@ -714,8 +750,9 @@ class Application(tk.Tk):
         boutons.pack(fill="x", pady=(6, 0))
         ttk.Button(boutons, text="Confirmer la proposition", command=self.confirmer).pack(side="left")
         ttk.Button(boutons, text="Annuler ma correction", command=self.annuler_correction).pack(side="left", padx=4)
-        self.lbl_etat_corr = ttk.Label(cadre_corr, text="", style="Aide.TLabel")
+        self.lbl_etat_corr = ttk.Label(cadre_corr, text="", style="Aide.TLabel", wraplength=360, justify="left")
         self.lbl_etat_corr.pack(fill="x", pady=(4, 0))
+        self.lbl_etat_corr.bind("<Configure>", lambda e: e.widget.configure(wraplength=max(150, e.width - 4)))
 
         cadre_resume = ttk.Frame(droite)
         cadre_resume.grid(row=4, column=0, sticky="nsew")
@@ -772,9 +809,11 @@ class Application(tk.Tk):
             self.lbl_fichier.configure(text=f"Corrections reprises de {fichier.name}")
         else:
             self.lbl_fichier.configure(text="")
+        # corrections deja faites ailleurs (autres periodes, autres personnes) pour les articles de ce rapport
+        self.autres = {p: l for p, l in corrections_du_dossier(CORRECTIONS, sauf=fichier).items() if p in self.arts}
         n_ret = sum(1 for a in r["articles"] if a["retenu"])
         info = f"{len(r['articles'])} articles · {n_ret} retenus"
-        n_prio = sum(1 for a in r["articles"] if a["pmid"] not in self.corr and incertitude(a) is not None)
+        n_prio = sum(1 for a in r["articles"] if not self.est_corrige(a["pmid"]) and incertitude(a) is not None)
         if r["complet"]:
             info += f" · {n_prio} à vérifier en priorité"
         else:
@@ -807,19 +846,32 @@ class Application(tk.Tk):
             return libelle(a["proposees"])
         return vv.OTHER_LABEL
 
+    def correction_ailleurs(self, p):
+        """Correction retenue a l'entrainement parmi les AUTRES fichiers (la plus recente), ou None."""
+        l = self.autres.get(p)
+        return l[-1] if l else None
+
+    def est_corrige(self, p):
+        return p in self.corr or p in self.autres
+
+    def base(self, p):
+        """Matieres de depart d'un article : correction deja faite ailleurs, sinon proposition du rapport."""
+        e = self.correction_ailleurs(p)
+        return list(e["labels"]) if e else list(self.arts[p]["proposees"])
+
     def garder(self, a, filtre, recherche):
         if recherche and recherche not in a["titre"].lower() and recherche not in a["pmid"]:
             return False
         if filtre == PRIORITE:
-            return a["pmid"] not in self.corr and incertitude(a) is not None
+            return not self.est_corrige(a["pmid"]) and incertitude(a) is not None
         if filtre == "Retenus":
             return a["retenu"]
         if filtre == "Corrigés":
-            return a["pmid"] in self.corr
+            return self.est_corrige(a["pmid"])
         if filtre == "Non corrigés":
-            return a["pmid"] not in self.corr
+            return not self.est_corrige(a["pmid"])
         if filtre in MATIERES:
-            return filtre in a["proposees"] or filtre in self.corr.get(a["pmid"], {}).get("labels", [])
+            return filtre in a["proposees"] or filtre in self.labels_courants(a["pmid"])
         if filtre == vv.OTHER_LABEL:
             return a["retenu"] and not a["proposees"]
         if filtre.startswith("Écartés"):
@@ -838,21 +890,48 @@ class Application(tk.Tk):
         else:
             arts.sort(key=lambda a: (not a["retenu"], ordre.get(a["proposees"][0], 99) if a["proposees"] else 98,
                                      -(a["confiance"] or 0)))
+        if self.tri:                        # clic sur un en-tete de colonne
+            col, decroissant = self.tri
+            arts.sort(key=lambda a: self.cle_tri(a, col), reverse=decroissant)
         for a in arts:
             self.liste.insert("", "end", iid=a["pmid"], values=self.valeurs_ligne(a), tags=self.tags_ligne(a))
         if self.pmid_courant and self.liste.exists(self.pmid_courant):
             self.liste.selection_set(self.pmid_courant)
             self.liste.see(self.pmid_courant)
 
+    def trier(self, col):
+        """1er clic : tri (% du plus haut au plus bas, texte de A a Z) ; 2e clic : inverse ; 3e : ordre par defaut."""
+        premier = col == "pct"
+        if not self.tri or self.tri[0] != col:
+            self.tri = (col, premier)
+        elif self.tri[1] == premier:
+            self.tri = (col, not premier)
+        else:
+            self.tri = None
+        for c, titre in self.titres_colonnes.items():
+            fleche = (" ▼" if self.tri[1] else " ▲") if self.tri and self.tri[0] == c else ""
+            self.liste.heading(c, text=titre + fleche)
+        self.remplir_liste()
+
+    def cle_tri(self, a, col):
+        if col == "pct":
+            return -1 if a["confiance"] is None else a["confiance"]
+        i = ("corr", "prop", "pct", "revue", "titre").index(col)
+        v = self.valeurs_ligne(a)[i]
+        return (v == "", v.lower())          # cases vides en dernier
+
     def valeurs_ligne(self, a):
-        c = self.corr.get(a["pmid"])
+        c, e = self.corr.get(a["pmid"]), self.correction_ailleurs(a["pmid"])
+        corr = ("→ " + libelle(c["labels"])) if c else (("déjà : " + libelle(e["labels"])) if e else "")
         pct = "" if a["confiance"] is None else f"{a['confiance']:.0%}"
-        return (("→ " + libelle(c["labels"])) if c else "", self.texte_propose(a), pct, a["revue"], a["titre"])
+        return (corr, self.texte_propose(a), pct, a["revue"], a["titre"])
 
     def tags_ligne(self, a):
         tags = []
         if a["pmid"] in self.corr:
             tags.append("corrige")
+        elif a["pmid"] in self.autres:
+            tags.append("deja")
         if not a["retenu"]:
             tags.append("ecarte")
         return tags
@@ -897,7 +976,7 @@ class Application(tk.Tk):
 
     def labels_courants(self, p):
         c = self.corr.get(p)
-        return list(c["labels"]) if c else list(self.arts[p]["proposees"])
+        return list(c["labels"]) if c else self.base(p)
 
     def remplir_correction(self):
         p = self.pmid_courant
@@ -910,20 +989,34 @@ class Application(tk.Tk):
         self.maj_etat_correction()
 
     def maj_etat_correction(self):
-        c = self.corr.get(self.pmid_courant)
-        self.lbl_etat_corr.configure(text=("Corrigé → " + libelle(c["labels"])) if c else
-                                     "Pas de correction : cochez les bonnes matières si la proposition est fausse.")
+        p = self.pmid_courant
+        c, autres = self.corr.get(p), self.autres.get(p, [])
+        lignes = []
+        if c:
+            lignes.append("Corrigé → " + libelle(c["labels"])
+                          + (" (remplace la correction précédente)" if autres else ""))
+        if len({frozenset(e["labels"]) for e in autres}) > 1:
+            lignes.append("Désaccord entre fichiers : " + " ; ".join(decrire(e) for e in autres)
+                          + ". Le plus récent l'emporte, sauf si vous corrigez ici.")
+        elif autres:
+            e = autres[-1]
+            lignes.append(f"Déjà corrigé : {decrire(e)}" + (f" « {e['note']} »" if e["note"] else "")
+                          + (". Modifiez les cases pour le remplacer." if not c else ""))
+        if not lignes:
+            lignes.append("Pas de correction : cochez les bonnes matières si la proposition est fausse.")
+        self.lbl_etat_corr.configure(text="\n".join(lignes))
 
     def definir(self, p, labels, note):
-        """Enregistre (en memoire) la correction de l'article p ; la supprime si elle n'apporte rien."""
-        init = self.arts[p]["proposees"]
+        """Enregistre (en memoire) la correction de l'article p ; la supprime si elle n'apporte rien
+        (identique a la correction deja faite ailleurs, ou a defaut a la proposition du rapport)."""
+        init = self.base(p)
         if not labels:
             labels = [AUTRE] if (init or note) else []
         if not labels or (sorted(labels) == sorted(init) and not note):
             self.corr.pop(p, None)
         else:
             ordre = MATIERES + [AUTRE]
-            self.corr[p] = {"labels": sorted(labels, key=ordre.index), "note": note}
+            self.corr[p] = {"labels": sorted(labels, key=ordre.index), "note": note, "date": dt.datetime.now()}
         self.modifie = True
         self.maj_ligne(p)
         self.maj_etat_correction()
@@ -956,7 +1049,7 @@ class Application(tk.Tk):
         a = self.arts[p]
         labels = list(a["proposees"]) or [AUTRE]
         note = self.var_note.get().strip() or "proposition confirmée"
-        self.corr[p] = {"labels": labels, "note": note}
+        self.corr[p] = {"labels": labels, "note": note, "date": dt.datetime.now()}
         self.modifie = True
         self.maj_ligne(p)
         self.remplir_correction()
@@ -976,6 +1069,9 @@ class Application(tk.Tk):
         txt = f"{n} article{'s' if n > 1 else ''} corrigé{'s' if n > 1 else ''}"
         if self.modifie:
             txt += " (non enregistré)"
+        n_autres = len(set(self.autres) - set(self.corr))
+        if n_autres:
+            txt += f" · {n_autres} déjà corrigé{'s' if n_autres > 1 else ''} dans d'autres fichiers"
         self.lbl_compte.configure(text=txt)
         self.title("Veille vétérinaire" + (" *" if self.modifie else ""))
 
@@ -1017,7 +1113,7 @@ class Application(tk.Tk):
             w.writerow(ENTETE)
             for p, c in self.corr.items():
                 w.writerow([p, self.arts[p]["titre"], "+".join("autre" if x == AUTRE else x for x in c["labels"]),
-                            c["note"]])
+                            c["note"], c["date"].isoformat(timespec="seconds") if c.get("date") else ""])
         self.modifie = False
         self.maj_compte()
         self.lbl_fichier.configure(text=f"Enregistré : corrections\\{fichier.name}")
@@ -1068,7 +1164,9 @@ class Application(tk.Tk):
                  "« Correction ». « Hors sujet / non retenu » signifie que l'article ne relève d'aucune matière suivie. "
                  "Si la proposition est juste, vous pouvez la valider avec « Confirmer la proposition » (facultatif, "
                  "mais cela aide aussi le modèle). Le filtre « À vérifier en priorité » montre d'abord les articles "
-                 "où le modèle hésite : ce sont les corrections les plus utiles.\n"
+                 "où le modèle hésite : ce sont les corrections les plus utiles. Un article déjà corrigé dans un "
+                 "autre fichier apparaît « déjà : … » en bleu ; vous pouvez le recorriger, votre correction "
+                 "l'emportera alors.\n"
                  "3. Cliquez sur « Enregistrer les corrections ». Le fichier est écrit directement dans le dossier "
                  "corrections\\ ; un nouvel enregistrement le remplace, il n'y a jamais de doublon.\n"
                  "4. Réentraînez le modèle (bouton « Réentraîner le modèle » de l'onglet « Nouveau rapport ») pour "
@@ -1078,16 +1176,18 @@ class Application(tk.Tk):
             ("", "Nom : "), ("code", "corrections_<début>_<fin>_<prénom>.csv"),
             ("", "\n(n'importe quel nom en .csv fonctionne s'il est dans le dossier corrections\\).\n"
                  "Fichier texte CSV, séparateur point-virgule, une ligne d'en-tête puis un article par ligne :\n"),
-            ("code", "pmid;titre;matiere_corrigee;note\n"
-                     "42947482;Factors associated with ... lymphoma ...;Oncologie;\n"
-                     "42866960;... pyothorax: 103 cases ...;Pneumologie / ORL+Infectiologie;deux matières\n"
-                     "42906597;Advances in detection canine science ...;autre;hors sujet\n"
-                     "42915224;Systematic review ... food reactions.;gastro;le début du nom suffit\n"),
+            ("code", "pmid;titre;matiere_corrigee;note;date\n"
+                     "42947482;Factors associated with ... lymphoma ...;Oncologie;;2026-11-27T10:15:00\n"
+                     "42866960;... pyothorax: 103 cases ...;Pneumologie / ORL+Infectiologie;deux matières;2026-11-27\n"
+                     "42906597;Advances in detection canine science ...;autre;hors sujet;\n"
+                     "42915224;Systematic review ... food reactions.;gastro;le début du nom suffit;\n"),
             ("b", "\nColonnes\n"),
             ("", "• pmid (obligatoire) : le numéro PubMed de l'article.\n"
                  "• titre : pour vous relire, il n'est pas utilisé par le modèle.\n"
                  "• matiere_corrigee (obligatoire) : la ou les bonnes matières (voir ci-dessous).\n"
-                 "• note : commentaire libre, facultatif, ignoré par le modèle.\n"),
+                 "• note : commentaire libre, facultatif, ignoré par le modèle.\n"
+                 "• date : facultative, remplie automatiquement par l'interface (AAAA-MM-JJ, avec l'heure si possible). "
+                 "Elle sert à départager deux corrections d'un même article.\n"),
             ("b", "\nValeurs acceptées dans matiere_corrigee\n"),
             ("code", matieres + "\n"),
             ("", "• Plusieurs matières : séparez-les par + (ou , ou |), par exemple "), ("code", "onco+hemato"),
@@ -1099,8 +1199,10 @@ class Application(tk.Tk):
                  "• Une ligne dont une valeur est inconnue ou ambiguë est entièrement ignorée à l'entraînement : "
                  "vérifiez vos fichiers avec le bouton ci-dessous.\n"),
             ("b", "\nRègles\n"),
-            ("", "• Si un même article est corrigé dans plusieurs fichiers, c'est le fichier modifié le plus récemment "
-                 "qui l'emporte.\n"
+            ("", "• Si un même article est corrigé plusieurs fois, la correction la plus récente (colonne date) "
+                 "l'emporte. Une correction sans date compte comme plus ancienne que toute correction datée ; entre "
+                 "corrections sans date, c'est le fichier modifié le plus récemment qui l'emporte. La vérification du "
+                 "dossier ci-dessous liste les désaccords.\n"
                  "• Les corrections pèsent 5 fois plus que les étiquettes automatiques (MeSH) lors de l'entraînement.\n"
                  "• Avec Excel : « Enregistrer sous » au format « CSV (séparateur : point-virgule) » ; les deux encodages "
                  "(UTF-8 et Windows) sont acceptés.\n"),
@@ -1144,7 +1246,19 @@ class Application(tk.Tk):
 
     def verifier_dossier(self):
         fichiers = sorted(CORRECTIONS.glob("*.csv"))
-        self.ecrire_verif("\n".join(self.bilan(p) for p in fichiers) or "Aucun fichier .csv dans corrections\\.")
+        if not fichiers:
+            self.ecrire_verif("Aucun fichier .csv dans corrections\\.")
+            return
+        texte = "\n".join(self.bilan(p) for p in fichiers)
+        d = desaccords(corrections_du_dossier(CORRECTIONS))
+        if d:
+            texte += (f"\n\nDésaccords : {len(d)} article(s) corrigé(s) différemment selon les fichiers. "
+                      "Le fichier le plus récent l'emporte ; pour trancher, corrigez l'article dans l'interface.")
+            for p, l in d.items():
+                texte += f"\n   PMID {p} : " + "  |  ".join(decrire(e) for e in l) + f"  →  retenu : {l[-1]['fichier']}"
+        else:
+            texte += "\n\nAucun désaccord entre les fichiers."
+        self.ecrire_verif(texte)
 
     def ouvrir_dossier(self):
         CORRECTIONS.mkdir(exist_ok=True)

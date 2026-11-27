@@ -32,8 +32,11 @@ utiles pour une planification ou en dépannage. La fenêtre a trois onglets :
   liens PubMed/DOI. Cochez les bonnes matières (ou « Hors sujet ») pour corriger, puis « Enregistrer les corrections » :
   le fichier `corrections\corrections_<période>_<prénom>.csv` est écrit directement, et repris si vous rouvrez le rapport.
   Le filtre **« À vérifier en priorité »** montre d'abord les articles où le modèle hésite (une matière entre 35 et 65 %) :
-  ce sont les corrections qui lui apprennent le plus.
-- **Format des corrections** : le format attendu des fichiers, et un vérificateur de fichiers.
+  ce sont les corrections qui lui apprennent le plus. Les articles déjà corrigés dans un autre fichier (autre période qui
+  chevauche, autre personne) sont signalés « déjà : … » en bleu, avec le fichier d'origine ; en cas de **désaccord** entre
+  fichiers, le détail les montre tous. Cliquez sur un en-tête de colonne pour trier.
+- **Format des corrections** : le format attendu des fichiers, et un vérificateur de fichiers (qui liste aussi les
+  articles corrigés différemment selon les fichiers).
 
 Les rapports créés avant l'interface s'ouvrent aussi, mais sans résumés ni pourcentages (relancez-les pour les avoir).
 
