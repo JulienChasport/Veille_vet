@@ -13,3 +13,6 @@ modele_matieres.joblib
 
 # Generated reports
 rapports/
+
+# Preferences locales de l interface (prenom)
+interface_prefs.json

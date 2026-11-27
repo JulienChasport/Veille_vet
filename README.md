@@ -15,7 +15,20 @@ Prérequis : Python 3.8+ et `pip install scikit-learn`.
    probable si elle atteint le **seuil bas de 10 %** (inclusif). Toutes les autres matières à partir de **30 %**
    (`--seuil-secondaire`) sont aussi signalées, et l'article **apparaît dans chacune de ces sections** (marqué « déjà classé en : … »).
    Sous le seuil, l'article va dans « Hors catégories suivies » avec sa meilleure piste, pour ne rien perdre.
-3. **Rapport** : HTML groupé par matière avec les % de confiance (et, avec `--csv`, un CSV complet pour les corrections).
+3. **Rapport** : HTML groupé par matière avec les % de confiance et un bouton « corriger » sur chaque article (et, avec `--csv`, un CSV complet).
+
+## Interface graphique (le plus simple)
+
+**`5_interface.bat`** (ou `python interface.py`) ouvre une fenêtre avec trois onglets :
+- **Nouveau rapport** : date de début et date de fin (aujourd'hui par défaut), à taper ou à choisir dans un calendrier,
+  raccourcis (30 derniers jours, 3 ou 6 derniers mois), seuils, puis « Lancer le rapport ». Le journal s'affiche en
+  direct et le rapport s'ouvre à la fin. L'interface utilise toujours le modèle entraîné.
+- **Rapports et corrections** : liste des articles du rapport (filtre par matière, recherche), titre, résumé et
+  liens PubMed/DOI. Cochez les bonnes matières (ou « Hors sujet ») pour corriger, puis « Enregistrer les corrections » :
+  le fichier `corrections\corrections_<période>_<prénom>.csv` est écrit directement, et repris si vous rouvrez le rapport.
+- **Format des corrections** : le format attendu des fichiers, et un vérificateur de fichiers.
+
+Les rapports créés avant l'interface s'ouvrent aussi, mais sans résumés ni pourcentages (relancez-les pour les avoir).
 
 ## Étape 1 — entraîner (une fois)
 
@@ -36,17 +49,20 @@ python veille_vet.py --last-month       # pour le mensuel
 python veille_vet.py --from 2026-10-01 --to 2026-10-31
 python veille_vet.py --seuil 0.05       # encore plus permissif (défaut : 0.10)
 python veille_vet.py --methode mots-cles   # secours sans modèle
-python veille_vet.py --last-month --csv # ajoute le CSV (pour saisir des corrections)
+python veille_vet.py --last-month --csv # ajoute le CSV détaillé (probabilités par matière)
 ```
-Sorties dans `./rapports/` : `rapport_<début>_<fin>.html` (et `.csv` avec `--csv`).
+Sorties dans `./rapports/` : `rapport_<début>_<fin>.html`, `.json` (données pour l'interface) et `.csv` avec `--csv`.
 
 ## Vérification manuelle et corrections
 
-Lancez la veille avec `--csv` pour obtenir le CSV. Il a une colonne **`matiere_corrigee`** vide, et une colonne de probabilité par matière (`p_...`). Remplissez-la pour les
-articles mal classés (les débuts suffisent : `uro`, `hemato`, `neuro`, `onco`, `gastro`, `pancreas`, `pneumo`, `infect`,
-`endocrino`, ou `autre` ; **plusieurs matières possibles** : `onco+hemato`). Puis double-cliquez sur
-**`4_envoyer_corrections.bat`** : il extrait vos corrections vers `corrections\` (un fichier par rapport, mis à jour sans doublon)
-et, si Git et un dépôt distant sont configurés, les envoie. Sinon, envoyez simplement le contenu du dossier `corrections\`.
+Tout se fait **dans le rapport HTML**. Il n'y a besoin ni de Word ni d'Excel, et ça marche aussi pour quelqu'un qui reçoit seulement le
+rapport par email :
+1. Cliquez sur **corriger** à côté d'un article mal classé et cochez la ou les bonnes matières, ou **Hors sujet / non retenu**.
+   Les corrections restent mémorisées dans le navigateur : vous pouvez fermer le rapport et reprendre plus tard.
+2. Cliquez sur **Enregistrer mes corrections** en bas de la page et choisissez le dossier `corrections\` de la veille.
+   Le fichier `corrections_<période>_<prénom>.csv` est remplacé à chaque nouvel enregistrement, donc il n'y a pas de doublon.
+   Si vous n'avez pas la veille sur votre PC, envoyez ce fichier à Julien, qui le dépose tel quel dans `corrections\`.
+3. Optionnel : **`4_envoyer_corrections.bat`** pousse le dossier `corrections\` sur le dépôt Git.
 
 Pour réentraîner avec toutes les corrections : `2_entrainer.bat`. Il lit automatiquement `corrections\*.csv`. Les corrections
 pèsent 5 fois plus que les articles étiquetés automatiquement : le modèle s'améliore mois après mois. Les notices

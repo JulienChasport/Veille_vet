@@ -11,13 +11,12 @@ Principe : aucun etiquetage manuel necessaire au depart.
      pour chacune des 9 matieres (+ une classe "Autre" : cardio, ortho, derm...).
   2. Le modele apprend a reconnaitre la matiere a partir du seul titre + resume
      (les MeSH ne sont pas encore disponibles pour les articles recents).
-  3. Vos corrections manuelles (colonne 'matiere_corrigee' des CSV de rapport ; plusieurs matieres : onco+hemato)
-     sont reinjectees automatiquement depuis le dossier corrections/ (voir 4_envoyer_corrections.bat).
+  3. Les corrections manuelles (fichiers enregistres depuis le rapport HTML avec "Enregistrer mes
+     corrections", deposes tels quels dans corrections/) sont reinjectees automatiquement.
 
 Exemples :
     python entrainer_modele.py                          # 6 ans d'historique (hors 6 derniers mois)
     python entrainer_modele.py --annees 8
-    python entrainer_modele.py --corrections "rapports/*.csv"
 
 Prerequis : scikit-learn  (pip install scikit-learn)
 """
@@ -28,6 +27,7 @@ import glob
 import random
 import re
 import sys
+import unicodedata
 from pathlib import Path
 
 import veille_vet as vv
@@ -102,35 +102,63 @@ def telecharger(pmids, cache_path=None):
     return {p: cache[p] for p in pmids if p in cache}
 
 
-def lire_corrections(motif):
-    """Lit la colonne 'matiere_corrigee' des CSV de rapport. Renvoie {pmid: {matieres}}.
-    Plusieurs matieres possibles, separees par + ou , ou | (ex. 'onco+hemato'). 'autre' = hors matieres."""
+def _sans_accents(s):
+    return "".join(c for c in unicodedata.normalize("NFD", s) if unicodedata.category(c) != "Mn")
+
+
+def interpreter_matieres(brut):
+    """Interprete une valeur de la colonne 'matiere_corrigee' (ex. 'onco+hemato', 'autre').
+    Renvoie (matieres, valeurs_non_reconnues). Accents et majuscules indifferents ;
+    le debut d'un nom suffit s'il ne designe qu'une matiere."""
     classes = list(vv.CATEGORIES) + [vv.CLASS_OTHER]
+    labs, rejets = set(), []
+    for val in re.split(r"[+,|]", _sans_accents(brut or "").strip().lower()):
+        val = val.strip()
+        if not val:
+            continue
+        if val.startswith("hors") or val == "autre":
+            labs.add(vv.CLASS_OTHER)
+            continue
+        exactes = [c for c in classes if c.lower() == val]
+        trouvees = exactes or [c for c in classes if c.lower().startswith(val)]   # "uro", "hemato"... suffisent
+        if len(trouvees) == 1:
+            labs.add(trouvees[0])
+        else:
+            rejets.append(val)
+    if len(labs) > 1:
+        labs.discard(vv.CLASS_OTHER)
+    return labs, rejets
+
+
+def lire_corrections(motif):
+    """Lit les colonnes 'pmid' et 'matiere_corrigee' de tous les CSV deposes dans corrections/
+    (fichiers enregistres depuis le rapport HTML ou l'interface, ou n'importe quel CSV avec ces deux colonnes).
+    Renvoie {pmid: {matieres}}. Plusieurs matieres possibles, separees par + ou , ou | (ex. 'onco+hemato').
+    'autre' = hors matieres. Si un article est corrige dans plusieurs fichiers, le plus recent l'emporte."""
     out = {}
-    for fichier in sorted(glob.glob(motif)):
-        with open(fichier, newline="", encoding="utf-8-sig") as fh:
-            for row in csv.DictReader(fh, delimiter=";"):
-                brut = (row.get("matiere_corrigee") or "").strip().lower()
-                if not brut:
-                    continue
-                labs, ok = set(), True
-                for val in re.split(r"[+,|]", brut):
-                    val = val.strip()
-                    if not val:
-                        continue
-                    if val.startswith("hors") or val == "autre":
-                        labs.add(vv.CLASS_OTHER)
-                        continue
-                    trouvees = [c for c in classes if c.lower().startswith(val)]   # "uro", "hemato"... suffisent
-                    if len(trouvees) == 1:
-                        labs.add(trouvees[0])
-                    else:
-                        ok = False
-                        vv.log(f"  ! correction ignoree (PMID {row['pmid']}) : '{val}' est ambigu ou inconnu")
-                if ok and labs:
-                    if len(labs) > 1:
-                        labs.discard(vv.CLASS_OTHER)
-                    out[row["pmid"]] = labs
+    for fichier in sorted(glob.glob(motif), key=lambda f: Path(f).stat().st_mtime):
+        brut_fichier = Path(fichier).read_bytes()
+        try:
+            texte = brut_fichier.decode("utf-8-sig")
+        except UnicodeDecodeError:                 # CSV reenregistre par Excel
+            texte = brut_fichier.decode("cp1252")
+        lignes = list(csv.DictReader(texte.splitlines(), delimiter=";"))
+        if lignes and not {"pmid", "matiere_corrigee"} <= set(lignes[0]):
+            vv.log(f"  ! {Path(fichier).name} ignore : colonnes 'pmid' et 'matiere_corrigee' attendues")
+            continue
+        n = 0
+        for row in lignes:
+            brut = (row.get("matiere_corrigee") or "").strip()
+            pmid = (row.get("pmid") or "").strip()
+            if not brut or not pmid:
+                continue
+            labs, rejets = interpreter_matieres(brut)
+            for val in rejets:
+                vv.log(f"  ! correction ignoree (PMID {pmid}) : '{val}' est ambigu ou inconnu")
+            if not rejets and labs:
+                out[pmid] = labs
+                n += 1
+        vv.log(f"  {Path(fichier).name} : {n} corrections")
     vv.log(f"{len(out)} corrections manuelles lues")
     return out
 
@@ -227,7 +255,7 @@ def main():
     ap.add_argument("--seuil", type=float, default=vv.DEFAULT_THRESHOLD, help="seuil utilise pour l'evaluation")
     ap.add_argument("--sortie", default=str(vv.MODEL_PATH), help="fichier du modele")
     ap.add_argument("--corrections", default=str(Path(__file__).with_name("corrections") / "*.csv"),
-                    help='glob des CSV corriges (defaut : corrections/*.csv ; ex. "rapports/*.csv")')
+                    help="fichiers de corrections (defaut : corrections/*.csv)")
     ap.add_argument("--cache", default=str(Path(__file__).with_name("cache_notices.json")),
                     help="cache des notices telechargees (evite de tout retelecharger)")
     ap.add_argument("--sans-cache", action="store_true", help="ignorer le cache et tout retelecharger")
